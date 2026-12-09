@@ -138,11 +138,11 @@ class OrderChat:
 
         # Let customers add a batch from the visible category page in one message.
         # Example: "1x2, 3" adds two of item 1 and one of item 3.
-        if self.stage == "item" and re.search(r"[,;]|\\band\\b|\\d\\s*[x×*]\\s*\\d", command):
-            parts = re.split(r"\\s*(?:[,;]|\\band\\b)\\s*", command)
+        if self.stage == "item" and re.search(r"[,;]|\band\b|\d\s*[x×*]\s*\d", command):
+            parts = re.split(r"\s*(?:[,;]|\band\b)\s*", command)
             picks = []
             for part in parts:
-                match = re.fullmatch(r"(\\d{1,2})(?:\\s*(?:x|×|\\*)\\s*(\\d{1,2}))?", part.strip())
+                match = re.fullmatch(r"(\d{1,2})(?:\s*(?:x|×|\*)\s*(\d{1,2}))?", part.strip())
                 if not match:
                     picks = []
                     break
@@ -158,7 +158,7 @@ class OrderChat:
                     added.append(f"{quantity} × {name}")
                 self.stage = "item"
                 return (
-                    f"Added: {', '.join(added)}.\\n\\n{self.summary()}\\n\\n"
+                    f"Added: {', '.join(added)}.\n\n{self.summary()}\n\n"
                     "Choose more from this category, type menu for another category, cart to review, or checkout when ready."
                 )
         if self.stage == "fulfillment" and command in {"pickup", "delivery"}:
