@@ -138,7 +138,7 @@ class OrderChat:
 
         # Let customers add a batch from the visible category page in one message.
         # Example: "1x2, 3" adds two of item 1 and one of item 3.
-        if self.stage == "item" and re.search(r"[,;]|\\band\\b|[x×*]", command):
+        if self.stage == "item" and re.search(r"[,;]|\\band\\b|\\d\\s*[x×*]\\s*\\d", command):
             parts = re.split(r"\\s*(?:[,;]|\\band\\b)\\s*", command)
             picks = []
             for part in parts:
