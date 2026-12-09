@@ -31,11 +31,91 @@ class OrderChat:
         self.cart = {}
         self.fulfillment = ""
         self.address = ""
+        self.customer_name = ""
+        self.contact_phone = ""
         self.order_id = None
         self.selected_image = None
         self.response_image = None
         self.page_start = 0
         self.category = ""
+
+    @staticmethod
+    def menu_base_name(name):
+        return re.sub(r"\s*\(₦[^)]*\)\s*$", "", name, flags=re.IGNORECASE).strip()
+
+    def accept_website_order(self, message):
+        lines = message.splitlines()
+        values = {}
+        item_lines = []
+        in_items = False
+        for line in lines[1:]:
+            stripped = line.strip()
+            if stripped.casefold() == "items:":
+                in_items = True
+                continue
+            if in_items and stripped.casefold().startswith("website estimate"):
+                in_items = False
+                continue
+            if in_items:
+                if stripped:
+                    item_lines.append(stripped)
+                continue
+            key, separator, value = stripped.partition(":")
+            if separator:
+                values[key.strip().casefold()] = value.strip()
+
+        parsed = []
+        for line in item_lines:
+            match = re.fullmatch(r"(\d{1,2})\s*x\s*(.*?)\s*\|\|\s*unit_price=(\d{1,9})", line, flags=re.IGNORECASE)
+            if not match:
+                return "I couldn’t read one of the basket lines. Please type menu to order here, or ask staff for help."
+            quantity = int(match.group(1))
+            label = match.group(2).strip()
+            website_price = int(match.group(3))
+            if not label or quantity < 1 or quantity > 99:
+                return "One basket item has an invalid name or quantity. Please review it and try again."
+            base_label = label.split(" — ", 1)[0].strip()
+            matches = []
+            for category_items in MENU.values():
+                for menu_item in category_items:
+                    menu_name, menu_price = menu_item[0], menu_item[1]
+                    if self.menu_base_name(menu_name).casefold() == base_label.casefold():
+                        matches.append((menu_name, menu_price))
+            exact_price = [candidate for candidate in matches if candidate[1] == website_price]
+            if len(exact_price) == 1:
+                matched_name, matched_price = exact_price[0]
+                display_name = label if label != base_label else matched_name
+                parsed.append((display_name, matched_price, quantity))
+            else:
+                # Do not trust a website price that is not an exact match for this bot’s menu.
+                parsed.append((label, None, quantity))
+
+        if not parsed or len(parsed) > 30:
+            return "The website basket is empty or contains too many different items. Type menu to start an order here."
+
+        self.cart = {}
+        for name, price, quantity in parsed:
+            self.cart[(name, price)] = self.cart.get((name, price), 0) + quantity
+        self.customer_name = values.get("customer name", "")[:120]
+        self.contact_phone = values.get("contact phone", "")[:30]
+        fulfillment = values.get("fulfillment", "").casefold()
+        if fulfillment in {"pickup", "delivery", "dine-in", "dine in"}:
+            self.fulfillment = "dine-in" if fulfillment in {"dine-in", "dine in"} else fulfillment
+        else:
+            self.fulfillment = ""
+        self.address = values.get("delivery address", "")[:500]
+
+        if not self.fulfillment:
+            self.stage = "fulfillment"
+            return "Your website basket is ready. Would you like pickup, delivery, or dine-in?"
+        if self.fulfillment == "delivery" and len(self.address) < 6:
+            self.stage = "address"
+            return "Your basket is ready. Please enter your delivery address."
+        self.stage = "review"
+        confirmation = "I’ve received your website basket. "
+        if any(price is None for _, price in self.cart):
+            confirmation += "Some prices need staff confirmation. "
+        return confirmation + self.review()
 
     def item_page(self):
         end = min(self.page_start + PAGE_SIZE, len(self.items))
@@ -69,7 +149,7 @@ class OrderChat:
                 f"Current subtotal: {money(total)}. One or more item prices are pending staff confirmation. "
                 "Wait for staff to confirm the final amount before transferring."
             )
-        elif fulfillment == "pickup":
+        elif fulfillment in {"pickup", "dine-in"}:
             amount_line = f"Amount to transfer: {money(total)}"
         else:
             amount_line = (
@@ -104,6 +184,9 @@ class OrderChat:
         self.response_image = None
         message = message.strip()
         command = message.casefold()
+        if command.startswith("ada_place_web_order"):
+            return self.accept_website_order(message)
+
         if command == "cancel":
             self.reset()
             return "Cart cleared. Type menu to start again."
@@ -184,6 +267,10 @@ class OrderChat:
             )
             if self.customer:
                 order["customer"] = self.customer
+            if self.customer_name:
+                order["customer_name"] = self.customer_name
+            if self.contact_phone:
+                order["contact_phone"] = self.contact_phone
             with self.database if self.customer is None else nullcontext():
                 row = self.database.execute(
                     "INSERT INTO orders (details) VALUES (?)", (json.dumps(order),)
@@ -240,7 +327,9 @@ class OrderChat:
 
     def review(self):
         self.stage = "review"
-        details = "Pickup" if self.fulfillment == "pickup" else (
+        details = (
+            "Pickup" if self.fulfillment == "pickup" else
+            "Dine-in" if self.fulfillment == "dine-in" else
             f"Delivery to {self.address}\nDelivery fee pending staff confirmation"
         )
         return f"{self.summary()}\n{details}\nType place order to submit or menu to keep shopping."
