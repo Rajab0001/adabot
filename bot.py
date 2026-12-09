@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sqlite3
 from contextlib import nullcontext
 from pathlib import Path
@@ -47,7 +48,7 @@ class OrderChat:
             lines.append("Type next to see more.")
         if self.page_start:
             lines.append("Type previous to go back.")
-        lines.append("Choose an item number or type back.")
+        lines.append("Choose an item number, or several at once (example: 1x2, 3). Type back for categories.")
         page_number = self.page_start // PAGE_SIZE + 1
         slug = self.category.casefold().replace(" & ", "-").replace(" ", "-")
         catalogue = ASSETS / f"catalogue-{slug}-{page_number}.jpg"
@@ -114,7 +115,7 @@ class OrderChat:
             categories = "\n".join(
                 f"{i}. {name}" for i, name in enumerate(MENU, 1)
             )
-            return f"Welcome to Ada Place! Pick a category.\n{categories}\nType cart to review or help for assistance."
+            return f"Welcome to Ada Place! Pick a category.\n{categories}\nYou can add several items before checkout. Type cart to review or help for assistance."
         if command == "cart":
             self.stage = "cart"
             return self.summary() + "\nType checkout or menu." if self.cart else "Your cart is empty. Type menu."
@@ -134,6 +135,32 @@ class OrderChat:
                 self.page_start = max(0, self.page_start - PAGE_SIZE)
                 return self.item_page()
             return "You are on the first page. Choose an item number or type back."
+
+        # Let customers add a batch from the visible category page in one message.
+        # Example: "1x2, 3" adds two of item 1 and one of item 3.
+        if self.stage == "item" and re.search(r"[,;]|\band\b|\d\s*[x×*]\s*\d", command):
+            parts = re.split(r"\s*(?:[,;]|\band\b)\s*", command)
+            picks = []
+            for part in parts:
+                match = re.fullmatch(r"(\d{1,2})(?:\s*(?:x|×|\*)\s*(\d{1,2}))?", part.strip())
+                if not match:
+                    picks = []
+                    break
+                picks.append((int(match.group(1)), int(match.group(2) or 1)))
+            page_count = min(PAGE_SIZE, max(0, len(self.items) - self.page_start))
+            if picks:
+                if any(index < 1 or index > page_count or quantity < 1 or quantity > 99 for index, quantity in picks):
+                    return f"Choose item numbers from 1 to {page_count}, with quantities from 1 to 99. Nothing was added."
+                added = []
+                for index, quantity in picks:
+                    name, price, *_ = self.items[self.page_start + index - 1]
+                    self.cart[(name, price)] = self.cart.get((name, price), 0) + quantity
+                    added.append(f"{quantity} × {name}")
+                self.stage = "item"
+                return (
+                    f"Added: {', '.join(added)}.\n\n{self.summary()}\n\n"
+                    "Choose more from this category, type menu for another category, cart to review, or checkout when ready."
+                )
         if self.stage == "fulfillment" and command in {"pickup", "delivery"}:
             self.fulfillment = command
             if command == "delivery":
@@ -203,8 +230,12 @@ class OrderChat:
             return f"How many orders of {self.selected[0]}? Enter 1–99."
         if self.stage == "quantity" and 1 <= number <= 99:
             self.cart[self.selected] = self.cart.get(self.selected, 0) + number
-            self.stage = "cart"
-            return "Added to your cart. Type menu, cart, or checkout."
+            self.stage = "item"
+            return (
+                f"Added {number} × {self.selected[0]}. Choose another item from this list, "
+                "send several at once (example: 1x2, 3), type menu for another category, "
+                "cart to review, or checkout when ready."
+            )
         return "Please use one of the options above, or type menu to browse."
 
     def review(self):
